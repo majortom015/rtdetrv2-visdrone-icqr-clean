@@ -310,7 +310,12 @@ class RTDETRTransformerv2(nn.Module):
                  eps=1e-2, 
                  aux_loss=True, 
                  cross_attn_method='default', 
-                 query_select_method='default'):
+                 query_select_method='default',
+                 icqs_alpha=0.2,
+                 icqs_beta=0.1,
+                 icqs_kernel=3,
+                 icqs_small_area=0.0025,
+                 icqs_crowdness_scale=4.0):
         super().__init__()
         assert len(feat_channels) <= num_levels
         assert len(feat_strides) == len(feat_channels)
@@ -329,10 +334,17 @@ class RTDETRTransformerv2(nn.Module):
         self.eval_spatial_size = eval_spatial_size
         self.aux_loss = aux_loss
 
-        assert query_select_method in ('default', 'one2many', 'agnostic'), ''
+        assert query_select_method in ('default', 'one2many', 'agnostic', 'icqs'), ''
         assert cross_attn_method in ('default', 'discrete'), ''
         self.cross_attn_method = cross_attn_method
         self.query_select_method = query_select_method
+        self.icqs_alpha = icqs_alpha
+        self.icqs_beta = icqs_beta
+        self.icqs_kernel = int(icqs_kernel)
+        self.icqs_small_area = icqs_small_area
+        self.icqs_crowdness_scale = icqs_crowdness_scale
+        assert self.icqs_kernel >= 1 and self.icqs_kernel % 2 == 1, \
+            'icqs_kernel should be a positive odd number'
 
         # backbone feature projection
         self._build_input_proj_layer(feat_channels)
@@ -503,7 +515,7 @@ class RTDETRTransformerv2(nn.Module):
 
         enc_topk_bboxes_list, enc_topk_logits_list = [], []
         enc_topk_memory, enc_topk_logits, enc_topk_bbox_unact = \
-            self._select_topk(output_memory, enc_outputs_logits, enc_outputs_coord_unact, self.num_queries)
+            self._select_topk(output_memory, enc_outputs_logits, enc_outputs_coord_unact, self.num_queries, spatial_shapes)
             
         if self.training:
             enc_topk_bboxes = F.sigmoid(enc_topk_bbox_unact)
@@ -526,7 +538,51 @@ class RTDETRTransformerv2(nn.Module):
         
         return content, enc_topk_bbox_unact, enc_topk_bboxes_list, enc_topk_logits_list
 
-    def _select_topk(self, memory: torch.Tensor, outputs_logits: torch.Tensor, outputs_coords_unact: torch.Tensor, topk: int):
+    def _get_icqs_score(self,
+                        outputs_logits: torch.Tensor,
+                        outputs_coords_unact: torch.Tensor,
+                        spatial_shapes) -> torch.Tensor:
+        base_score = outputs_logits.max(-1).values
+        response = base_score.sigmoid()
+
+        local_crowdness = self._get_local_crowdness(response, spatial_shapes)
+        crowdness_gain = torch.log1p(self.icqs_crowdness_scale * local_crowdness)
+
+        boxes = outputs_coords_unact.sigmoid()
+        area = boxes[..., 2].clamp(min=self.eps) * boxes[..., 3].clamp(min=self.eps)
+        small_scale_prior = torch.exp(-area / max(self.icqs_small_area, self.eps))
+
+        return base_score + self.icqs_alpha * crowdness_gain + self.icqs_beta * small_scale_prior
+
+    def _get_local_crowdness(self, response: torch.Tensor, spatial_shapes) -> torch.Tensor:
+        if self.icqs_kernel == 1:
+            return response
+
+        bs = response.shape[0]
+        crowdness = []
+        start = 0
+        padding = self.icqs_kernel // 2
+
+        for h, w in spatial_shapes:
+            n = h * w
+            level_response = response[:, start:start + n].reshape(bs, 1, h, w)
+            level_crowdness = F.avg_pool2d(
+                level_response,
+                kernel_size=self.icqs_kernel,
+                stride=1,
+                padding=padding,
+                count_include_pad=False)
+            crowdness.append(level_crowdness.flatten(2).squeeze(1))
+            start += n
+
+        return torch.concat(crowdness, dim=1)
+
+    def _select_topk(self,
+                     memory: torch.Tensor,
+                     outputs_logits: torch.Tensor,
+                     outputs_coords_unact: torch.Tensor,
+                     topk: int,
+                     spatial_shapes=None):
         if self.query_select_method == 'default':
             _, topk_ind = torch.topk(outputs_logits.max(-1).values, topk, dim=-1)
 
@@ -536,6 +592,11 @@ class RTDETRTransformerv2(nn.Module):
 
         elif self.query_select_method == 'agnostic':
             _, topk_ind = torch.topk(outputs_logits.squeeze(-1), topk, dim=-1)
+
+        elif self.query_select_method == 'icqs':
+            assert spatial_shapes is not None, 'ICQS requires spatial_shapes for local crowdness estimation'
+            icqs_score = self._get_icqs_score(outputs_logits, outputs_coords_unact, spatial_shapes)
+            _, topk_ind = torch.topk(icqs_score, topk, dim=-1)
         
         topk_ind: torch.Tensor
 

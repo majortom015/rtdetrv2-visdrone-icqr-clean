@@ -1,0 +1,15 @@
+__include__: [
+  './rtdetrv2_r18vd_120e_visdrone10_4090d.yml',
+]
+
+
+output_dir: ./output/rtdetrv2_r18vd_120e_visdrone10_icqs_v1_4090d
+
+
+RTDETRTransformerv2:
+  query_select_method: icqs
+  icqs_alpha: 0.2
+  icqs_beta: 0.1
+  icqs_kernel: 3
+  icqs_small_area: 0.0025
+  icqs_crowdness_scale: 4.0
