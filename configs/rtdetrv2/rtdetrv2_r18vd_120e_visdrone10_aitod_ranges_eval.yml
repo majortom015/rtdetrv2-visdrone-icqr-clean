@@ -1,0 +1,7 @@
+__include__: [
+  '../dataset/visdrone10_detection_aitod_ranges.yml',
+  './rtdetrv2_r18vd_120e_visdrone10_4090d.yml',
+]
+
+
+output_dir: ./output/rtdetrv2_r18vd_120e_visdrone10_aitod_ranges_eval

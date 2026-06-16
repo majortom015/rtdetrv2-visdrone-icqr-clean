@@ -1,0 +1,45 @@
+# Python cache
+__pycache__/
+*.py[cod]
+*.pyo
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# IDE / editor
+.idea/
+.vscode/
+*.code-workspace
+
+# Local datasets and generated annotations
+/dataset/
+!dataset/readme.md
+
+# Training outputs, logs, checkpoints and model exports
+/output/
+/outputs/
+/runs/
+/logs/
+*.log
+*.pth
+*.pt
+*.onnx
+*.engine
+*.trt
+*.plan
+
+# TensorBoard / profiler
+events.out.tfevents*
+tf-logs/
+*.trace.json
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Temporary files
+tmp/
+*.tmp
+*.bak

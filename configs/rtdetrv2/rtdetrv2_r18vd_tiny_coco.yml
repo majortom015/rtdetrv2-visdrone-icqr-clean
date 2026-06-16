@@ -1,0 +1,75 @@
+__include__:
+  - '../dataset/coco_detection.yml'
+  - '../runtime.yml'
+  - './include/dataloader_tiny.yml'
+  - './include/optimizer.yml'
+  - './include/rtdetrv2_r50vd.yml'
+
+output_dir: ./output/rtdetrv2_r18vd_tiny_coco
+
+PResNet:
+  depth: 18
+  freeze_at: -1
+  freeze_norm: False
+  pretrained: True
+
+HybridEncoder:
+  in_channels: [128, 256, 512]
+  hidden_dim: 256
+  expansion: 0.5
+
+RTDETRTransformerv2:
+  num_layers: 3
+
+epoches: 10
+optimizer:
+  type: AdamW
+  params:
+    -
+      params: '^(?=.*(?:norm|bn)).*$'
+      weight_decay: 0.
+
+num_classes: 10
+
+
+train_dataloader:
+  type: DataLoader
+  dataset:
+    type: CocoDetection
+    img_folder: F:/RT-DETR-main/RT-DETR-main/rtdetrv2_pytorch/dataset/tiny_coco/train2017/
+    ann_file: F:/RT-DETR-main/RT-DETR-main/rtdetrv2_pytorch/dataset/tiny_coco/annotations/instances_train2017.json
+    return_masks: False
+    transforms:
+      type: Compose
+      ops:
+        - type: Resize
+          size: [640, 640]
+        - type: ConvertPILImage
+          dtype: float32
+          scale: True
+  batch_size: 4
+  shuffle: True
+  num_workers: 2
+  drop_last: True
+  collate_fn:
+    type: BatchImageCollateFunction
+
+
+val_dataloader:
+  type: DataLoader
+  dataset:
+    type: CocoDetection
+    img_folder: F:/RT-DETR-main/RT-DETR-main/rtdetrv2_pytorch/dataset/tiny_coco/val2017/
+    ann_file: F:/RT-DETR-main/RT-DETR-main/rtdetrv2_pytorch/dataset/tiny_coco/annotations/instances_val2017.json
+    return_masks: False
+    transforms:
+      type: Compose
+      ops:
+        - type: Resize
+          size: [640, 640]
+  batch_size: 4
+  shuffle: False
+  num_workers: 2
+  drop_last: False
+  collate_fn:
+    type: BatchImageCollateFunction

@@ -1,0 +1,32 @@
+task: detection
+
+num_classes: 6
+remap_mscoco_category: False
+
+train_dataloader:
+  type: DataLoader
+  dataset:
+    type: CocoDetection
+    img_folder: ./dataset/visdrone/train
+    ann_file: ./dataset/visdrone/annotations/train.json
+    transforms:
+      type: Compose
+      ops: ~
+  shuffle: True
+  num_workers: 2
+  drop_last: True
+  # 注意：这里千万不要写 batch_size 了，删掉它！
+
+val_dataloader:
+  type: DataLoader
+  dataset:
+    type: CocoDetection
+    img_folder: ./dataset/visdrone/val
+    ann_file: ./dataset/visdrone/annotations/val.json
+    transforms:
+      type: Compose
+      ops: ~
+  shuffle: False
+  num_workers: 2
+  drop_last: False
+  # 这里也不要写 batch_size

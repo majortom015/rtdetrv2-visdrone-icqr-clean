@@ -1,0 +1,30 @@
+__include__: [
+  './rtdetrv2_r18vd_72e_visdrone10_local.yml',
+]
+
+
+output_dir: ./output/rtdetrv2_r18vd_1e_visdrone10_smoke
+
+epoches: 1
+checkpoint_freq: 1
+print_freq: 20
+
+sync_bn: False
+use_ema: False
+
+
+train_dataloader:
+  dataset:
+    transforms:
+      policy:
+        epoch: 1
+  collate_fn:
+    scales: ~
+    stop_epoch: 1
+  total_batch_size: 1
+  num_workers: 0
+
+
+val_dataloader:
+  total_batch_size: 1
+  num_workers: 0

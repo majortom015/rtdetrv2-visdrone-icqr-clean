@@ -1,0 +1,13 @@
+__include__: [
+  './visdrone10_detection.yml',
+]
+
+
+evaluator:
+  type: CocoEvaluator
+  iou_types: ['bbox', ]
+  ranges:
+    vt: [0, 64]
+    t: [64, 256]
+    s: [256, 1024]
+    m: [1024, 4096]

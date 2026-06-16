@@ -1,0 +1,19 @@
+__include__: [
+  './rtdetrv2_r18vd_120e_visdrone10_local.yml',
+]
+
+
+output_dir: ./output/rtdetrv2_r18vd_120e_visdrone10_4090d
+
+checkpoint_freq: 10
+print_freq: 100
+
+
+train_dataloader:
+  total_batch_size: 8
+  num_workers: 8
+
+
+val_dataloader:
+  total_batch_size: 8
+  num_workers: 8

@@ -1,0 +1,47 @@
+__include__: [
+  '../dataset/visdrone10_detection.yml',
+  '../runtime.yml',
+  './include/dataloader.yml',
+  './include/optimizer.yml',
+  './include/rtdetrv2_r50vd.yml',
+]
+
+
+output_dir: ./output/rtdetrv2_r18vd_72e_visdrone10_local
+
+
+PResNet:
+  depth: 18
+  freeze_at: -1
+  freeze_norm: False
+  pretrained: True
+
+
+HybridEncoder:
+  in_channels: [128, 256, 512]
+  hidden_dim: 256
+  expansion: 0.5
+
+
+RTDETRTransformerv2:
+  num_layers: 3
+
+
+epoches: 72
+
+
+train_dataloader:
+  dataset:
+    transforms:
+      policy:
+        epoch: 69
+  collate_fn:
+    scales: [480, 512, 544, 576, 608, 640, 640, 672, 704]
+    stop_epoch: 69
+  total_batch_size: 4
+  num_workers: 2
+
+
+val_dataloader:
+  total_batch_size: 8
+  num_workers: 2
