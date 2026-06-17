@@ -1,0 +1,21 @@
+__include__: [
+  './rtdetrv2_r18vd_1e_visdrone10_smoke.yml',
+]
+
+
+output_dir: ./output/rtdetrv2_r18vd_1e_visdrone10_dsq_dn_smoke
+
+
+RTDETRTransformerv2:
+  query_select_method: default
+  use_density_head: True
+  use_density_dn: True
+  density_sigma_ratio: 0.5
+  density_dn_alpha: 1.0
+  density_dn_beta: 0.5
+
+
+RTDETRCriterionv2:
+  density_loss_weight: 1.0
+  density_count_weight: 0.1
+  density_under_weight: 0.3

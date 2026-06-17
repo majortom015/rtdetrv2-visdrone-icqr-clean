@@ -32,7 +32,10 @@ class RTDETRCriterionv2(nn.Module):
         gamma=2.0, 
         num_classes=80, 
         boxes_weight_format=None,
-        share_matched_indices=False):
+        share_matched_indices=False,
+        density_loss_weight=1.0,
+        density_count_weight=0.1,
+        density_under_weight=0.3):
         """Create the criterion.
         Parameters:
             matcher: module able to compute a matching between targets and proposals
@@ -51,6 +54,9 @@ class RTDETRCriterionv2(nn.Module):
         self.share_matched_indices = share_matched_indices
         self.alpha = alpha
         self.gamma = gamma
+        self.density_loss_weight = density_loss_weight
+        self.density_count_weight = density_count_weight
+        self.density_under_weight = density_under_weight
 
     def loss_labels_focal(self, outputs, targets, indices, num_boxes):
         assert 'pred_logits' in outputs
@@ -136,6 +142,19 @@ class RTDETRCriterionv2(nn.Module):
         assert loss in loss_map, f'do you really want to compute {loss} loss?'
         return loss_map[loss](outputs, targets, indices, num_boxes, **kwargs)
 
+    def loss_density(self, outputs):
+        density_outputs = outputs['density_outputs']
+        pred = density_outputs['pred']
+        target = density_outputs['target'].to(device=pred.device, dtype=pred.dtype)
+        l1_loss = F.l1_loss(pred, target)
+        pred_count = pred.flatten(1).sum(1)
+        target_count = target.flatten(1).sum(1)
+        count_loss = F.l1_loss(pred_count, target_count)
+        under_mask = (pred < target).to(pred.dtype)
+        under_loss = (under_mask * (target - pred).abs()).mean()
+        loss = l1_loss + self.density_count_weight * count_loss + self.density_under_weight * under_loss
+        return {'loss_density': loss * self.density_loss_weight}
+
     def forward(self, outputs, targets, **kwargs):
         """ This performs the loss computation.
         Parameters:
@@ -181,7 +200,11 @@ class RTDETRCriterionv2(nn.Module):
         if 'dn_aux_outputs' in outputs:
             assert 'dn_meta' in outputs, ''
             indices = self.get_cdn_matched_indices(outputs['dn_meta'], targets)
-            dn_num_boxes = num_boxes * outputs['dn_meta']['dn_num_group']
+            if 'dn_gt_idx' in outputs['dn_meta']:
+                dn_num_boxes = sum(len(x) for x in outputs['dn_meta']['dn_gt_idx'])
+                dn_num_boxes = max(dn_num_boxes, 1)
+            else:
+                dn_num_boxes = num_boxes * outputs['dn_meta']['dn_num_group']
             for i, aux_outputs in enumerate(outputs['dn_aux_outputs']):
                 for loss in self.losses:
                     meta = self.get_loss_meta_info(loss, aux_outputs, targets, indices)
@@ -216,6 +239,9 @@ class RTDETRCriterionv2(nn.Module):
             if class_agnostic:
                 self.num_classes = orig_num_classes
 
+        if 'density_outputs' in outputs and 'target' in outputs['density_outputs']:
+            losses.update(self.loss_density(outputs))
+
         return losses
 
     def get_loss_meta_info(self, loss, outputs, targets, indices):
@@ -247,6 +273,9 @@ class RTDETRCriterionv2(nn.Module):
     def get_cdn_matched_indices(dn_meta, targets):
         """get_cdn_matched_indices
         """
+        if 'dn_gt_idx' in dn_meta:
+            return [(src_idx, tgt_idx) for src_idx, tgt_idx in zip(dn_meta['dn_positive_idx'], dn_meta['dn_gt_idx'])]
+
         dn_positive_idx, dn_num_group = dn_meta["dn_positive_idx"], dn_meta["dn_num_group"]
         num_gts = [len(t['labels']) for t in targets]
         device = targets[0]['labels'].device

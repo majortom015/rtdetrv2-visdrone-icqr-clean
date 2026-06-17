@@ -13,6 +13,8 @@ import torch.nn.init as init
 from typing import List
 
 from .denoising import get_contrastive_denoising_training_group
+from .denoising import get_density_contrastive_denoising_training_group
+from .density import DensityPriorHead, build_density_targets, sample_density_at_targets
 from .utils import deformable_attention_core_func_v2, get_activation, inverse_sigmoid
 from .utils import bias_init_with_prob
 
@@ -310,7 +312,12 @@ class RTDETRTransformerv2(nn.Module):
                  eps=1e-2, 
                  aux_loss=True, 
                  cross_attn_method='default', 
-                 query_select_method='default'):
+                 query_select_method='default',
+                 use_density_head=False,
+                 use_density_dn=False,
+                 density_sigma_ratio=0.5,
+                 density_dn_alpha=1.0,
+                 density_dn_beta=0.5):
         super().__init__()
         assert len(feat_channels) <= num_levels
         assert len(feat_strides) == len(feat_channels)
@@ -333,9 +340,17 @@ class RTDETRTransformerv2(nn.Module):
         assert cross_attn_method in ('default', 'discrete'), ''
         self.cross_attn_method = cross_attn_method
         self.query_select_method = query_select_method
+        self.use_density_head = use_density_head
+        self.use_density_dn = use_density_dn
+        self.density_sigma_ratio = density_sigma_ratio
+        self.density_dn_alpha = density_dn_alpha
+        self.density_dn_beta = density_dn_beta
 
         # backbone feature projection
         self._build_input_proj_layer(feat_channels)
+
+        if self.use_density_head:
+            self.density_head = DensityPriorHead(hidden_dim)
 
         # Transformer module
         decoder_layer = TransformerDecoderLayer(hidden_dim, nhead, dim_feedforward, dropout, \
@@ -554,17 +569,50 @@ class RTDETRTransformerv2(nn.Module):
     def forward(self, feats, targets=None):
         # input projection and embedding
         memory, spatial_shapes = self._get_encoder_input(feats)
+
+        density_outputs = None
+        density_gt_weights = None
+        if self.use_density_head:
+            h0, w0 = spatial_shapes[0]
+            bs = memory.shape[0]
+            p3_tokens = memory[:, :h0 * w0]
+            p3_feat = p3_tokens.transpose(1, 2).reshape(bs, self.hidden_dim, h0, w0)
+            pred_density = self.density_head(p3_feat)
+            density_outputs = {"pred": pred_density}
+            if self.training and targets is not None:
+                target_density = build_density_targets(
+                    targets,
+                    out_hw=(h0, w0),
+                    sigma_ratio=self.density_sigma_ratio,
+                ).to(device=pred_density.device, dtype=pred_density.dtype)
+                density_outputs["target"] = target_density
+                density_gt_weights = sample_density_at_targets(targets, target_density)
         
         # prepare denoising training
         if self.training and self.num_denoising > 0:
-            denoising_logits, denoising_bbox_unact, attn_mask, dn_meta = \
-                get_contrastive_denoising_training_group(targets, \
-                    self.num_classes, 
-                    self.num_queries, 
-                    self.denoising_class_embed, 
-                    num_denoising=self.num_denoising, 
-                    label_noise_ratio=self.label_noise_ratio, 
-                    box_noise_scale=self.box_noise_scale, )
+            if self.use_density_dn and density_gt_weights is not None:
+                denoising_logits, denoising_bbox_unact, attn_mask, dn_meta = \
+                    get_density_contrastive_denoising_training_group(
+                        targets,
+                        self.num_classes,
+                        self.num_queries,
+                        self.denoising_class_embed,
+                        num_denoising=self.num_denoising,
+                        label_noise_ratio=self.label_noise_ratio,
+                        box_noise_scale=self.box_noise_scale,
+                        density_weights=density_gt_weights,
+                        density_alpha=self.density_dn_alpha,
+                        small_beta=self.density_dn_beta,
+                    )
+            else:
+                denoising_logits, denoising_bbox_unact, attn_mask, dn_meta = \
+                    get_contrastive_denoising_training_group(targets, \
+                        self.num_classes, 
+                        self.num_queries, 
+                        self.denoising_class_embed, 
+                        num_denoising=self.num_denoising, 
+                        label_noise_ratio=self.label_noise_ratio, 
+                        box_noise_scale=self.box_noise_scale, )
         else:
             denoising_logits, denoising_bbox_unact, attn_mask, dn_meta = None, None, None, None
 
@@ -587,6 +635,8 @@ class RTDETRTransformerv2(nn.Module):
             dn_out_logits, out_logits = torch.split(out_logits, dn_meta['dn_num_split'], dim=2)
 
         out = {'pred_logits': out_logits[-1], 'pred_boxes': out_bboxes[-1]}
+        if density_outputs is not None:
+            out['density_outputs'] = density_outputs
 
         if self.training and self.aux_loss:
             out['aux_outputs'] = self._set_aux_loss(out_logits[:-1], out_bboxes[:-1])

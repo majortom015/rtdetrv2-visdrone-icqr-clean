@@ -102,3 +102,102 @@ def get_contrastive_denoising_training_group(targets,
     # print(attn_mask.shape) # torch.Size([496, 496])
     
     return input_query_logits, input_query_bbox_unact, attn_mask, dn_meta
+
+
+def get_density_contrastive_denoising_training_group(targets,
+                                                     num_classes,
+                                                     num_queries,
+                                                     class_embed,
+                                                     num_denoising=100,
+                                                     label_noise_ratio=0.5,
+                                                     box_noise_scale=1.0,
+                                                     density_weights=None,
+                                                     density_alpha=1.0,
+                                                     small_beta=0.5):
+    """Density-conditioned contrastive denoising with a fixed DN budget."""
+    if num_denoising <= 0:
+        return None, None, None, None
+
+    num_gts = [len(t["labels"]) for t in targets]
+    device = targets[0]["labels"].device
+    bs = len(targets)
+    max_gt_num = max(num_gts)
+    if max_gt_num == 0:
+        return None, None, None, None
+
+    num_pairs = max(num_denoising // 2, 1)
+    num_denoising = num_pairs * 2
+    input_query_class = torch.full(
+        [bs, num_denoising], num_classes, dtype=torch.int32, device=device)
+    input_query_bbox = torch.zeros([bs, num_denoising, 4], device=device)
+    positive_mask = torch.zeros([bs, num_denoising], dtype=torch.bool, device=device)
+    dn_positive_idx, dn_gt_idx = [], []
+
+    for batch_idx, target in enumerate(targets):
+        num_gt = num_gts[batch_idx]
+        if num_gt == 0:
+            dn_positive_idx.append(torch.zeros([0], dtype=torch.int64, device=device))
+            dn_gt_idx.append(torch.zeros([0], dtype=torch.int64, device=device))
+            continue
+
+        boxes = target["boxes"]
+        labels = target["labels"]
+        area = boxes[:, 2].clamp(min=1e-6) * boxes[:, 3].clamp(min=1e-6)
+        small_weight = torch.log1p(1.0 / area).detach()
+        if density_weights is None:
+            density_weight = torch.zeros_like(small_weight)
+        else:
+            density_weight = density_weights[batch_idx].to(device=device, dtype=boxes.dtype)
+            density_weight = density_weight.detach()
+            if density_weight.numel() != num_gt:
+                density_weight = torch.zeros_like(small_weight)
+
+        sample_weight = 1.0 + density_alpha * density_weight + small_beta * small_weight
+        sample_weight = sample_weight.clamp(min=1e-6)
+        sample_weight = sample_weight / sample_weight.sum()
+        sampled_gt = torch.multinomial(sample_weight, num_pairs, replacement=True)
+
+        pos_idx = torch.arange(num_pairs, dtype=torch.int64, device=device)
+        neg_idx = pos_idx + num_pairs
+        dn_positive_idx.append(pos_idx)
+        dn_gt_idx.append(sampled_gt)
+
+        sampled_labels = labels[sampled_gt].to(input_query_class.dtype)
+        input_query_class[batch_idx, pos_idx] = sampled_labels
+        input_query_class[batch_idx, neg_idx] = sampled_labels
+        input_query_bbox[batch_idx, pos_idx] = boxes[sampled_gt]
+        input_query_bbox[batch_idx, neg_idx] = boxes[sampled_gt]
+        positive_mask[batch_idx, pos_idx] = True
+
+    if label_noise_ratio > 0:
+        valid_mask = input_query_class != num_classes
+        noise_mask = torch.rand_like(input_query_class, dtype=torch.float) < (label_noise_ratio * 0.5)
+        new_label = torch.randint_like(input_query_class, 0, num_classes)
+        input_query_class = torch.where(noise_mask & valid_mask, new_label, input_query_class)
+
+    if box_noise_scale > 0:
+        known_bbox = box_cxcywh_to_xyxy(input_query_bbox)
+        diff = torch.tile(input_query_bbox[..., 2:] * 0.5, [1, 1, 2]) * box_noise_scale
+        rand_sign = torch.randint_like(input_query_bbox, 0, 2) * 2.0 - 1.0
+        rand_part = torch.rand_like(input_query_bbox)
+        negative_mask = (~positive_mask).unsqueeze(-1).to(input_query_bbox.dtype)
+        rand_part = (rand_part + 1.0) * negative_mask + rand_part * (1 - negative_mask)
+        known_bbox += rand_sign * rand_part * diff
+        known_bbox = torch.clip(known_bbox, min=0.0, max=1.0)
+        input_query_bbox = box_xyxy_to_cxcywh(known_bbox)
+
+    input_query_bbox_unact = inverse_sigmoid(input_query_bbox)
+    input_query_logits = class_embed(input_query_class)
+
+    tgt_size = num_denoising + num_queries
+    attn_mask = torch.full([tgt_size, tgt_size], False, dtype=torch.bool, device=device)
+    attn_mask[num_denoising:, :num_denoising] = True
+    attn_mask[:num_pairs, num_pairs:num_denoising] = True
+    attn_mask[num_pairs:num_denoising, :num_pairs] = True
+
+    dn_meta = {
+        "dn_positive_idx": dn_positive_idx,
+        "dn_gt_idx": dn_gt_idx,
+        "dn_num_split": [num_denoising, num_queries],
+    }
+    return input_query_logits, input_query_bbox_unact, attn_mask, dn_meta
