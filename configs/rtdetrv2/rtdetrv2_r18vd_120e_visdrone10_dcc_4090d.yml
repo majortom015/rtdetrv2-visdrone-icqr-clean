@@ -1,0 +1,44 @@
+__include__: [
+  './rtdetrv2_r18vd_120e_visdrone10_4090d.yml',
+]
+
+
+output_dir: ./output/rtdetrv2_r18vd_120e_visdrone10_dcc_4090d
+
+
+RTDETRTransformerv2:
+  use_candidate_coverage: True
+  use_uncertainty_refine: True
+
+
+RTDETRCriterionv2:
+  use_candidate_coverage: True
+
+  # Density-aware candidate coverage (DCC)
+  coverage_small_thr: 0.0025
+  coverage_crowd_alpha: 0.5
+  coverage_small_gamma: 0.5
+  coverage_max_small_weight: 3.0
+  coverage_base_k: 1
+  coverage_k_min: 1
+  coverage_k_max: 5
+  coverage_max_pos: 512
+
+  # Coverage-redundancy balanced assignment (CRB)
+  coverage_cost_class: 1.0
+  coverage_cost_center: 2.0
+  coverage_cost_scale: 1.0
+  coverage_cost_giou: 2.0
+  coverage_redundancy_eta: 0.2
+
+  # Training-only auxiliary weights
+  coverage_cls_weight: 0.3
+  coverage_bbox_weight: 0.6
+  coverage_giou_weight: 0.3
+  coverage_center_weight: 0.15
+
+  # Uncertainty-guided localization refinement (ULR)
+  use_uncertainty_refine: True
+  uncertainty_loss_weight: 0.2
+  uncertainty_small_weight: 0.5
+  uncertainty_crowd_weight: 0.3

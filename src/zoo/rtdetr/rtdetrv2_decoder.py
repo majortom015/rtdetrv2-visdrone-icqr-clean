@@ -255,6 +255,7 @@ class TransformerDecoder(nn.Module):
                 memory_mask=None):
         dec_out_bboxes = []
         dec_out_logits = []
+        dec_outputs = []
         ref_points_detach = F.sigmoid(ref_points_unact)
 
         output = target
@@ -263,6 +264,7 @@ class TransformerDecoder(nn.Module):
             query_pos_embed = query_pos_head(ref_points_detach)
 
             output = layer(output, ref_points_input, memory, memory_spatial_shapes, attn_mask, memory_mask, query_pos_embed)
+            dec_outputs.append(output)
 
             inter_ref_bbox = F.sigmoid(bbox_head[i](output) + inverse_sigmoid(ref_points_detach))
 
@@ -281,6 +283,7 @@ class TransformerDecoder(nn.Module):
             ref_points = inter_ref_bbox
             ref_points_detach = inter_ref_bbox.detach()
 
+        self.last_outputs = torch.stack(dec_outputs)
         return torch.stack(dec_out_bboxes), torch.stack(dec_out_logits)
 
 
@@ -310,7 +313,9 @@ class RTDETRTransformerv2(nn.Module):
                  eps=1e-2, 
                  aux_loss=True, 
                  cross_attn_method='default', 
-                 query_select_method='default'):
+                 query_select_method='default',
+                 use_candidate_coverage=False,
+                 use_uncertainty_refine=False):
         super().__init__()
         assert len(feat_channels) <= num_levels
         assert len(feat_strides) == len(feat_channels)
@@ -333,6 +338,8 @@ class RTDETRTransformerv2(nn.Module):
         assert cross_attn_method in ('default', 'discrete'), ''
         self.cross_attn_method = cross_attn_method
         self.query_select_method = query_select_method
+        self.use_candidate_coverage = use_candidate_coverage
+        self.use_uncertainty_refine = use_uncertainty_refine
 
         # backbone feature projection
         self._build_input_proj_layer(feat_channels)
@@ -379,6 +386,8 @@ class RTDETRTransformerv2(nn.Module):
         self.dec_bbox_head = nn.ModuleList([
             MLP(hidden_dim, hidden_dim, 4, 3) for _ in range(num_layers)
         ])
+        if self.use_uncertainty_refine:
+            self.uncert_head = MLP(hidden_dim, hidden_dim, 4, 3)
 
         # init encoder output anchors and valid_mask
         if self.eval_spatial_size:
@@ -398,6 +407,9 @@ class RTDETRTransformerv2(nn.Module):
             init.constant_(_cls.bias, bias)
             init.constant_(_reg.layers[-1].weight, 0)
             init.constant_(_reg.layers[-1].bias, 0)
+        if self.use_uncertainty_refine:
+            init.constant_(self.uncert_head.layers[-1].weight, 0)
+            init.constant_(self.uncert_head.layers[-1].bias, 0)
         
         init.xavier_uniform_(self.enc_output[0].weight)
         if self.learn_query_content:
@@ -502,6 +514,12 @@ class RTDETRTransformerv2(nn.Module):
         enc_outputs_coord_unact :torch.Tensor = self.enc_bbox_head(output_memory) + anchors
 
         enc_topk_bboxes_list, enc_topk_logits_list = [], []
+        enc_dense_outputs = None
+        if self.training and self.use_candidate_coverage:
+            enc_dense_outputs = {
+                'pred_logits': enc_outputs_logits,
+                'pred_boxes': F.sigmoid(enc_outputs_coord_unact),
+            }
         enc_topk_memory, enc_topk_logits, enc_topk_bbox_unact = \
             self._select_topk(output_memory, enc_outputs_logits, enc_outputs_coord_unact, self.num_queries)
             
@@ -524,7 +542,7 @@ class RTDETRTransformerv2(nn.Module):
             enc_topk_bbox_unact = torch.concat([denoising_bbox_unact, enc_topk_bbox_unact], dim=1)
             content = torch.concat([denoising_logits, content], dim=1)
         
-        return content, enc_topk_bbox_unact, enc_topk_bboxes_list, enc_topk_logits_list
+        return content, enc_topk_bbox_unact, enc_topk_bboxes_list, enc_topk_logits_list, enc_dense_outputs
 
     def _select_topk(self, memory: torch.Tensor, outputs_logits: torch.Tensor, outputs_coords_unact: torch.Tensor, topk: int):
         if self.query_select_method == 'default':
@@ -568,7 +586,7 @@ class RTDETRTransformerv2(nn.Module):
         else:
             denoising_logits, denoising_bbox_unact, attn_mask, dn_meta = None, None, None, None
 
-        init_ref_contents, init_ref_points_unact, enc_topk_bboxes_list, enc_topk_logits_list = \
+        init_ref_contents, init_ref_points_unact, enc_topk_bboxes_list, enc_topk_logits_list, enc_dense_outputs = \
             self._get_decoder_input(memory, spatial_shapes, denoising_logits, denoising_bbox_unact)
 
         # decoder
@@ -587,11 +605,23 @@ class RTDETRTransformerv2(nn.Module):
             dn_out_logits, out_logits = torch.split(out_logits, dn_meta['dn_num_split'], dim=2)
 
         out = {'pred_logits': out_logits[-1], 'pred_boxes': out_bboxes[-1]}
+        if self.training and enc_dense_outputs is not None:
+            out['enc_dense_outputs'] = enc_dense_outputs
 
         if self.training and self.aux_loss:
             out['aux_outputs'] = self._set_aux_loss(out_logits[:-1], out_bboxes[:-1])
             out['enc_aux_outputs'] = self._set_aux_loss(enc_topk_logits_list, enc_topk_bboxes_list)
             out['enc_meta'] = {'class_agnostic': self.query_select_method == 'agnostic'}
+
+            if self.use_uncertainty_refine:
+                dec_uncert = self.uncert_head(self.decoder.last_outputs)
+                if dn_meta is not None:
+                    dn_uncert, dec_uncert = torch.split(dec_uncert, dn_meta['dn_num_split'], dim=2)
+                out['pred_uncertainty'] = dec_uncert[-1]
+                out['aux_outputs'] = [
+                    {**aux, 'pred_uncertainty': unc}
+                    for aux, unc in zip(out['aux_outputs'], dec_uncert[:-1])
+                ]
 
             if dn_meta is not None:
                 out['dn_aux_outputs'] = self._set_aux_loss(dn_out_logits, dn_out_bboxes)

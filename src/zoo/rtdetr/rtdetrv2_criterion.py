@@ -10,6 +10,7 @@ import torchvision
 import copy
 
 from .box_ops import box_cxcywh_to_xyxy, box_iou, generalized_box_iou
+from .coverage import coverage_losses, uncertainty_loss
 from ...misc.dist_utils import get_world_size, is_dist_available_and_initialized
 from ...core import register
 
@@ -32,7 +33,29 @@ class RTDETRCriterionv2(nn.Module):
         gamma=2.0, 
         num_classes=80, 
         boxes_weight_format=None,
-        share_matched_indices=False):
+        share_matched_indices=False,
+        use_candidate_coverage=False,
+        coverage_small_thr=0.0025,
+        coverage_crowd_alpha=0.5,
+        coverage_small_gamma=0.5,
+        coverage_max_small_weight=3.0,
+        coverage_base_k=1,
+        coverage_k_min=1,
+        coverage_k_max=5,
+        coverage_max_pos=512,
+        coverage_cost_class=1.0,
+        coverage_cost_center=2.0,
+        coverage_cost_scale=1.0,
+        coverage_cost_giou=2.0,
+        coverage_redundancy_eta=0.0,
+        coverage_cls_weight=0.3,
+        coverage_bbox_weight=0.6,
+        coverage_giou_weight=0.3,
+        coverage_center_weight=0.15,
+        use_uncertainty_refine=False,
+        uncertainty_loss_weight=0.2,
+        uncertainty_small_weight=0.5,
+        uncertainty_crowd_weight=0.3):
         """Create the criterion.
         Parameters:
             matcher: module able to compute a matching between targets and proposals
@@ -51,6 +74,28 @@ class RTDETRCriterionv2(nn.Module):
         self.share_matched_indices = share_matched_indices
         self.alpha = alpha
         self.gamma = gamma
+        self.use_candidate_coverage = use_candidate_coverage
+        self.coverage_small_thr = coverage_small_thr
+        self.coverage_crowd_alpha = coverage_crowd_alpha
+        self.coverage_small_gamma = coverage_small_gamma
+        self.coverage_max_small_weight = coverage_max_small_weight
+        self.coverage_base_k = coverage_base_k
+        self.coverage_k_min = coverage_k_min
+        self.coverage_k_max = coverage_k_max
+        self.coverage_max_pos = coverage_max_pos
+        self.coverage_cost_class = coverage_cost_class
+        self.coverage_cost_center = coverage_cost_center
+        self.coverage_cost_scale = coverage_cost_scale
+        self.coverage_cost_giou = coverage_cost_giou
+        self.coverage_redundancy_eta = coverage_redundancy_eta
+        self.coverage_cls_weight = coverage_cls_weight
+        self.coverage_bbox_weight = coverage_bbox_weight
+        self.coverage_giou_weight = coverage_giou_weight
+        self.coverage_center_weight = coverage_center_weight
+        self.use_uncertainty_refine = use_uncertainty_refine
+        self.uncertainty_loss_weight = uncertainty_loss_weight
+        self.uncertainty_small_weight = uncertainty_small_weight
+        self.uncertainty_crowd_weight = uncertainty_crowd_weight
 
     def loss_labels_focal(self, outputs, targets, indices, num_boxes):
         assert 'pred_logits' in outputs
@@ -164,6 +209,17 @@ class RTDETRCriterionv2(nn.Module):
             l_dict = {k: l_dict[k] * self.weight_dict[k] for k in l_dict if k in self.weight_dict}
             losses.update(l_dict)
 
+        if self.use_uncertainty_refine and 'pred_uncertainty' in outputs:
+            losses['loss_uncertainty'] = uncertainty_loss(
+                outputs,
+                targets,
+                indices,
+                self.num_classes,
+                weight_small=self.uncertainty_small_weight,
+                weight_crowd=self.uncertainty_crowd_weight,
+                small_thr=self.coverage_small_thr,
+            ) * self.uncertainty_loss_weight
+
         # In case of auxiliary losses, we repeat this process with the output of each intermediate layer.
         if 'aux_outputs' in outputs:
             for i, aux_outputs in enumerate(outputs['aux_outputs']):
@@ -215,6 +271,33 @@ class RTDETRCriterionv2(nn.Module):
             
             if class_agnostic:
                 self.num_classes = orig_num_classes
+
+        if self.use_candidate_coverage and 'enc_dense_outputs' in outputs:
+            dcc_losses, _, _ = coverage_losses(
+                outputs,
+                targets,
+                self.num_classes,
+                alpha=self.alpha,
+                gamma=self.gamma,
+                small_thr=self.coverage_small_thr,
+                crowd_alpha=self.coverage_crowd_alpha,
+                small_gamma=self.coverage_small_gamma,
+                max_small_weight=self.coverage_max_small_weight,
+                base_k=self.coverage_base_k,
+                min_k=self.coverage_k_min,
+                max_k=self.coverage_k_max,
+                max_pos=self.coverage_max_pos,
+                cost_class=self.coverage_cost_class,
+                cost_center=self.coverage_cost_center,
+                cost_scale=self.coverage_cost_scale,
+                cost_giou=self.coverage_cost_giou,
+                redundancy_eta=self.coverage_redundancy_eta,
+                cls_weight=self.coverage_cls_weight,
+                bbox_weight=self.coverage_bbox_weight,
+                giou_weight=self.coverage_giou_weight,
+                center_weight=self.coverage_center_weight,
+            )
+            losses.update(dcc_losses)
 
         return losses
 

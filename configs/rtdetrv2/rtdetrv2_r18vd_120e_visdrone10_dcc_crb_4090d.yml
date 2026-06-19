@@ -1,0 +1,17 @@
+__include__: [
+  './rtdetrv2_r18vd_120e_visdrone10_dcc_4090d.yml',
+]
+
+
+output_dir: ./output/rtdetrv2_r18vd_120e_visdrone10_dcc_crb_4090d
+
+
+RTDETRTransformerv2:
+  use_candidate_coverage: True
+  use_uncertainty_refine: False
+
+
+RTDETRCriterionv2:
+  use_candidate_coverage: True
+  coverage_redundancy_eta: 0.2
+  use_uncertainty_refine: False

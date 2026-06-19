@@ -48,7 +48,7 @@ def train_one_epoch(model: torch.nn.Module, criterion: torch.nn.Module,
             with torch.autocast(device_type=str(device), enabled=False):
                 loss_dict = criterion(outputs, targets, **metas)
 
-            loss = sum(loss_dict.values())
+            loss = sum(v for k, v in loss_dict.items() if k.startswith('loss'))
             scaler.scale(loss).backward()
             
             if max_norm > 0:
@@ -63,7 +63,7 @@ def train_one_epoch(model: torch.nn.Module, criterion: torch.nn.Module,
             outputs = model(samples, targets=targets)
             loss_dict = criterion(outputs, targets, **metas)
             
-            loss : torch.Tensor = sum(loss_dict.values())
+            loss : torch.Tensor = sum(v for k, v in loss_dict.items() if k.startswith('loss'))
             optimizer.zero_grad()
             loss.backward()
             
@@ -80,7 +80,7 @@ def train_one_epoch(model: torch.nn.Module, criterion: torch.nn.Module,
             lr_warmup_scheduler.step()
 
         loss_dict_reduced = dist_utils.reduce_dict(loss_dict)
-        loss_value = sum(loss_dict_reduced.values())
+        loss_value = sum(v for k, v in loss_dict_reduced.items() if k.startswith('loss'))
 
         if not math.isfinite(loss_value):
             print("Loss is {}, stopping training".format(loss_value))
@@ -152,6 +152,5 @@ def evaluate(model: torch.nn.Module, criterion: torch.nn.Module, postprocessor, 
             stats['coco_eval_masks'] = coco_evaluator.coco_eval['segm'].stats.tolist()
             
     return stats, coco_evaluator
-
 
 
